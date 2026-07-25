@@ -34,6 +34,8 @@ export function useP2PReceiver(roomId: string) {
     connection.onConnectionStatusChange((event) => {
       if (event.type === 'connection-error') {
         toast.error(event.message || 'Erro na conexão P2P.');
+      } else if (event.type === 'fallback-active') {
+        toast.warning(event.message || 'Usando modo de compatibilidade — a transferência continua, só que mais devagar.');
       } else if (event.type === 'peer-disconnected') {
         toast.info('O remetente saiu da sala.');
       }

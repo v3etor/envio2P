@@ -3,7 +3,15 @@ import type { IConnectionService, ConnectionEvent } from "../../core/interfaces/
 // Servidor TURN — obrigatório para atravessar NAT simétrico, CGNAT (redes
 // móveis) e firewalls corporativos. Trocar o transporte de sinalização não
 // substitui isso: são dois problemas diferentes.
-const TURN_URL = (import.meta.env.PUBLIC_TURN_URL as string) || '';
+//
+// Aceita múltiplas URLs separadas por vírgula (ex: uma turn:...:3478 UDP e
+// uma turns:...:5349?transport=tcp) — importante porque algumas redes
+// bloqueiam UDP completamente e só a variante TCP/TLS (porta 443/5349)
+// atravessa o firewall.
+const TURN_URLS = ((import.meta.env.PUBLIC_TURN_URL as string) || '')
+    .split(',')
+    .map((u) => u.trim())
+    .filter(Boolean);
 const TURN_USERNAME = (import.meta.env.PUBLIC_TURN_USERNAME as string) || '';
 const TURN_CREDENTIAL = (import.meta.env.PUBLIC_TURN_CREDENTIAL as string) || '';
 
@@ -12,6 +20,34 @@ const TURN_CREDENTIAL = (import.meta.env.PUBLIC_TURN_CREDENTIAL as string) || ''
 const SIGNALING_WS_URL = (import.meta.env.PUBLIC_SIGNALING_WS_URL as string) || 'ws://localhost:8787';
 
 const SOCKET_CONNECT_TIMEOUT_MS = 8000;
+// Tempo de tolerância depois que a negociação (offer/answer) terminou mas
+// o DataChannel ainda não abriu. Só conta a partir daí — não desde o
+// início da sala — porque o outro lado pode simplesmente ainda não ter
+// aberto o link, o que não é uma falha de rede.
+const FALLBACK_TRIGGER_MS = 15000;
+// "disconnected" no ICE pode se recuperar sozinho (rede instável, troca de
+// rede no celular etc.) — só tratamos como o peer tendo saído de fato se
+// continuar assim depois desse tempo de graça.
+const DISCONNECTED_GRACE_MS = 5000;
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+    let binary = '';
+    const bytes = new Uint8Array(buffer);
+    const chunkSize = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+    }
+    return btoa(binary);
+}
+
+function base64ToArrayBuffer(base64: string): ArrayBuffer {
+    const binary = atob(base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+        bytes[i] = binary.charCodeAt(i);
+    }
+    return bytes.buffer;
+}
 
 export class WebRtcConnectionService implements IConnectionService {
 
@@ -25,6 +61,17 @@ export class WebRtcConnectionService implements IConnectionService {
     private pendingCandidates: RTCIceCandidateInit[] = [];
     // Mensagens que tentaram sair antes do socket de sinalização abrir.
     private outgoingQueue: unknown[] = [];
+
+    // Modo de compatibilidade: quando o P2P direto não fecha a tempo (ou
+    // falha), os chunks/mensagens passam a trafegar pelo próprio socket de
+    // sinalização (relay), em vez do DataChannel WebRTC. Mais lento, mas
+    // funciona mesmo quando a rede não permite conexão direta nem via TURN.
+    // IMPORTANTE: nesse modo os bytes do arquivo passam pelo servidor de
+    // sinalização (só em memória, sem gravar nada em disco) — deixe isso
+    // claro pro usuário na UI quando esse evento disparar.
+    private usingFallback = false;
+    private fallbackTimeoutId: ReturnType<typeof setTimeout> | null = null;
+    private disconnectGraceTimeoutId: ReturnType<typeof setTimeout> | null = null;
 
     private onChunkReceivedCallback: ((chunk: ArrayBuffer) => void) | null = null;
     private onMessageReceivedCallback: ((data: any) => void) | null = null;
@@ -43,8 +90,8 @@ export class WebRtcConnectionService implements IConnectionService {
         iceServers: [
             { urls: 'stun:stun.l.google.com:19302' },
             { urls: 'stun:stun1.l.google.com:19302' },
-            ...(TURN_URL ? [{
-                urls: TURN_URL,
+            ...(TURN_URLS.length ? [{
+                urls: TURN_URLS,
                 username: TURN_USERNAME,
                 credential: TURN_CREDENTIAL,
             }] : [])
@@ -54,26 +101,52 @@ export class WebRtcConnectionService implements IConnectionService {
     async joinRoom(roomId: string, role: "sender" | "receiver"): Promise<void> {
         this.role = role;
 
+        if (!TURN_URLS.length) {
+            console.warn('[turn] nenhum servidor TURN configurado — conexões entre redes restritivas (CGNAT, NAT simétrico) provavelmente vão falhar e cair no fallback.');
+        }
+
         await this.connectSignalingSocket(roomId, role);
 
         this.peerConnection = new RTCPeerConnection(this.rtcConfig);
 
         this.peerConnection.onicecandidate = (event) => {
             if (event.candidate) {
+                console.log(`[ice] candidato local: type=${event.candidate.type} protocol=${event.candidate.protocol} address=${event.candidate.address ?? '(oculto)'}`);
                 this.sendSignalingMessage({ type: 'candidate', candidate: event.candidate });
+            } else {
+                console.log('[ice] coleta de candidatos locais finalizada');
             }
+        };
+
+        this.peerConnection.onsignalingstatechange = () => {
+            console.log('[signaling-state] mudou para:', this.peerConnection?.signalingState);
+        };
+
+        this.peerConnection.onconnectionstatechange = () => {
+            console.log('[connection-state] mudou para:', this.peerConnection?.connectionState);
         };
 
         this.peerConnection.oniceconnectionstatechange = () => {
             const state = this.peerConnection?.iceConnectionState;
-            console.log('[ice] estado mudou para:', state);
+            console.log('[ice] iceConnectionState mudou para:', state);
+
             if (state === 'failed') {
-                this.notifyStatusChange({
-                    type: 'connection-error',
-                    message: 'Não foi possível conectar diretamente nessa rede. Configure um servidor TURN.'
-                });
+                this.clearDisconnectGrace();
+                this.logConnectionStats('ice-failed');
+                this.activateFallback('ice-failed');
+
             } else if (state === 'disconnected') {
-                this.notifyStatusChange({ type: 'peer-disconnected' });
+                this.clearDisconnectGrace();
+                this.disconnectGraceTimeoutId = setTimeout(() => {
+                    const currentState = this.peerConnection?.iceConnectionState;
+                    if (currentState === 'disconnected' || currentState === 'failed') {
+                        console.warn('[ice] "disconnected" não se recuperou após o tempo de graça — tratando como peer desconectado.');
+                        this.notifyStatusChange({ type: 'peer-disconnected' });
+                    }
+                }, DISCONNECTED_GRACE_MS);
+
+            } else if (state === 'connected' || state === 'completed') {
+                this.clearDisconnectGrace();
             }
         };
 
@@ -93,6 +166,10 @@ export class WebRtcConnectionService implements IConnectionService {
     }
 
     async sendChunk(chunk: ArrayBuffer): Promise<void> {
+        if (this.usingFallback) {
+            return this.sendChunkViaFallback(chunk);
+        }
+
         if (!this.dataChannel || this.dataChannel.readyState !== 'open') {
             throw new Error('Canal de dados não está aberto para envio.');
         }
@@ -103,6 +180,11 @@ export class WebRtcConnectionService implements IConnectionService {
     }
 
     sendMessage(data: unknown): void {
+        if (this.usingFallback) {
+            this.sendSignalingMessage({ type: 'fallback-message', payload: data });
+            return;
+        }
+
         if (!this.dataChannel || this.dataChannel.readyState !== 'open') {
             throw new Error('Canal de dados não está aberto para envio.');
         }
@@ -122,15 +204,71 @@ export class WebRtcConnectionService implements IConnectionService {
     }
 
     isChannelOpen(): boolean {
+        if (this.usingFallback) {
+            return this.socket?.readyState === WebSocket.OPEN;
+        }
         return this.dataChannel?.readyState === 'open';
     }
 
     disconnect(): void {
+        if (this.fallbackTimeoutId) clearTimeout(this.fallbackTimeoutId);
+        this.clearDisconnectGrace();
         this.dataChannel?.close();
         this.peerConnection?.close();
         this.socket?.close();
         this.notifyStatusChange({ type: 'peer-disconnected' });
     }
+
+    // --- Fallback via relay pelo servidor de sinalização -------------------
+
+    private activateFallback(reason: string): void {
+        if (this.usingFallback) return;
+        this.usingFallback = true;
+        if (this.fallbackTimeoutId) {
+            clearTimeout(this.fallbackTimeoutId);
+            this.fallbackTimeoutId = null;
+        }
+        console.warn(`[fallback] ativando modo de compatibilidade (motivo: ${reason}). Os dados vão passar pelo servidor de sinalização (só em trânsito, sem gravação em disco).`);
+        this.notifyStatusChange({
+            type: 'fallback-active',
+            message: 'Conexão direta indisponível nessa rede. Usando modo de compatibilidade — mais lento, mas funciona.'
+        });
+    }
+
+    private scheduleFallbackCheck(): void {
+        if (this.fallbackTimeoutId || this.usingFallback) return;
+        this.fallbackTimeoutId = setTimeout(() => {
+            if (!this.isChannelOpen() && !this.usingFallback) {
+                this.activateFallback('timeout-apos-negociacao');
+            }
+        }, FALLBACK_TRIGGER_MS);
+    }
+
+    private async sendChunkViaFallback(chunk: ArrayBuffer): Promise<void> {
+        const socket = this.socket;
+        if (!socket || socket.readyState !== WebSocket.OPEN) {
+            throw new Error('Conexão de fallback não está disponível.');
+        }
+        if (socket.bufferedAmount > WebRtcConnectionService.MAX_BUFFERED_AMOUNT) {
+            await this.waitForSocketDrain();
+        }
+        socket.send(JSON.stringify({ type: 'fallback-chunk', data: arrayBufferToBase64(chunk) }));
+    }
+
+    private waitForSocketDrain(): Promise<void> {
+        return new Promise((resolve) => {
+            const check = () => {
+                if (!this.socket || this.socket.bufferedAmount <= WebRtcConnectionService.BUFFERED_AMOUNT_LOW_THRESHOLD) {
+                    resolve();
+                } else {
+                    setTimeout(check, 50);
+                }
+            };
+            check();
+        });
+    }
+
+    // --- Sinalização ---------------------------------------------------
 
     private connectSignalingSocket(roomId: string, role: 'sender' | 'receiver'): Promise<void> {
         return new Promise((resolve, reject) => {
@@ -149,20 +287,33 @@ export class WebRtcConnectionService implements IConnectionService {
             socket.onopen = () => {
                 console.log('[signaling] socket aberto');
                 clearTimeout(timeoutId);
-                // Esvazia qualquer mensagem que tentou sair antes de abrir.
                 for (const msg of this.outgoingQueue) socket.send(JSON.stringify(msg));
                 this.outgoingQueue = [];
                 resolve();
             };
 
             socket.onmessage = (event) => {
-                console.log('[signaling] mensagem recebida:', event.data);
+                let message: any;
                 try {
-                    const message = JSON.parse(event.data);
-                    this.handleSignalingMessage(message);
+                    message = JSON.parse(event.data);
                 } catch (err) {
-                    console.error('Mensagem de sinalização inválida:', err);
+                    console.error('[signaling] mensagem inválida:', err);
+                    return;
                 }
+
+                // Mensagens do modo de compatibilidade não passam pela
+                // negociação WebRTC — vão direto pros callbacks de dados.
+                if (message.type === 'fallback-chunk') {
+                    this.onChunkReceivedCallback?.(base64ToArrayBuffer(message.data));
+                    return;
+                }
+                if (message.type === 'fallback-message') {
+                    this.onMessageReceivedCallback?.(message.payload);
+                    return;
+                }
+
+                console.log('[signaling] mensagem de sinalização recebida:', message.type);
+                this.handleSignalingMessage(message);
             };
 
             socket.onerror = (err) => {
@@ -183,7 +334,6 @@ export class WebRtcConnectionService implements IConnectionService {
         if (this.socket && this.socket.readyState === WebSocket.OPEN) {
             this.socket.send(JSON.stringify(data));
         } else {
-            // Socket ainda conectando — guarda e manda assim que abrir.
             this.outgoingQueue.push(data);
         }
     }
@@ -196,6 +346,7 @@ export class WebRtcConnectionService implements IConnectionService {
                 await this.peerConnection.setRemoteDescription(new RTCSessionDescription(message.sdp));
                 this.remoteDescriptionSet = true;
                 await this.flushPendingCandidates();
+                this.scheduleFallbackCheck();
 
                 const answer = await this.peerConnection.createAnswer();
                 await this.peerConnection.setLocalDescription(answer);
@@ -205,15 +356,22 @@ export class WebRtcConnectionService implements IConnectionService {
                 await this.peerConnection.setRemoteDescription(new RTCSessionDescription(message.sdp));
                 this.remoteDescriptionSet = true;
                 await this.flushPendingCandidates();
+                this.scheduleFallbackCheck();
 
             } else if (message.type === 'candidate') {
+                console.log(`[ice] candidato remoto: type=${message.candidate?.type} protocol=${message.candidate?.protocol}`);
                 if (this.remoteDescriptionSet) {
                     await this.peerConnection.addIceCandidate(new RTCIceCandidate(message.candidate));
                 } else {
+                    // Candidato chegou antes da SDP remota ser aplicada —
+                    // guarda pra aplicar depois (evita descartar candidatos
+                    // válidos, um dos motivos mais comuns de falha "só entre
+                    // redes diferentes").
                     this.pendingCandidates.push(message.candidate);
                 }
             }
         } catch (error) {
+            console.error('[signaling] falha ao processar mensagem:', error);
             this.notifyStatusChange({ type: 'connection-error', message: 'Falha no aperto de mão da sinalização.' });
         }
     }
@@ -227,6 +385,52 @@ export class WebRtcConnectionService implements IConnectionService {
             } catch (err) {
                 console.error('Erro ao aplicar ICE candidate pendente:', err);
             }
+        }
+    }
+
+    private clearDisconnectGrace(): void {
+        if (this.disconnectGraceTimeoutId) {
+            clearTimeout(this.disconnectGraceTimeoutId);
+            this.disconnectGraceTimeoutId = null;
+        }
+    }
+
+    // --- Diagnóstico -----------------------------------------------------
+
+    // Dump do par de candidatos realmente em uso (host/srflx/relay), RTT e
+    // bytes trocados. É a forma mais confiável de confirmar se a negociação
+    // "deu certo" só no papel (signalingState estável) mas sem fluxo real
+    // de dados — ou de ver se acabou usando relay TURN (esperado em redes
+    // restritivas) e com que latência.
+    private async logConnectionStats(context: string): Promise<void> {
+        if (!this.peerConnection) return;
+        try {
+            const stats = await this.peerConnection.getStats();
+            let selectedPair: any = null;
+            stats.forEach((report) => {
+                if (report.type === 'candidate-pair' && report.state === 'succeeded' && (report.nominated ?? true)) {
+                    selectedPair = report;
+                }
+            });
+
+            if (!selectedPair) {
+                console.warn(`[stats:${context}] nenhum par de candidatos "succeeded" encontrado — a negociação pode ter "terminado" sem nunca ter existido fluxo de dados real.`);
+                return;
+            }
+
+            const local = stats.get(selectedPair.localCandidateId);
+            const remote = stats.get(selectedPair.remoteCandidateId);
+
+            console.log(`[stats:${context}] par selecionado:`, {
+                localType: local?.candidateType,
+                remoteType: remote?.candidateType,
+                protocol: local?.protocol,
+                rttMs: selectedPair.currentRoundTripTime ? Math.round(selectedPair.currentRoundTripTime * 1000) : null,
+                bytesSent: selectedPair.bytesSent,
+                bytesReceived: selectedPair.bytesReceived
+            });
+        } catch (err) {
+            console.error(`[stats:${context}] erro ao obter estatísticas:`, err);
         }
     }
 
@@ -249,14 +453,22 @@ export class WebRtcConnectionService implements IConnectionService {
         this.dataChannel.binaryType = 'arraybuffer';
 
         this.dataChannel.onopen = () => {
+            if (this.fallbackTimeoutId) {
+                clearTimeout(this.fallbackTimeoutId);
+                this.fallbackTimeoutId = null;
+            }
+            console.log('[datachannel] aberto — conexão P2P direta confirmada.');
+            this.logConnectionStats('datachannel-open');
             this.notifyStatusChange({ type: 'peer-connected' });
         };
 
         this.dataChannel.onclose = () => {
+            console.log('[datachannel] fechado');
             this.notifyStatusChange({ type: 'peer-disconnected' });
         };
 
-        this.dataChannel.onerror = () => {
+        this.dataChannel.onerror = (event) => {
+            console.error('[datachannel] erro:', event);
             this.notifyStatusChange({ type: 'connection-error', message: 'Erro no canal de dados WebRTC.' });
         };
 

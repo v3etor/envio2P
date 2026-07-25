@@ -14,6 +14,11 @@ interface UseP2PSenderParams {
   getQueueSnapshot: () => QueueItem[];
 }
 
+/**
+ * Dona da conexão WebRTC e do envio de arquivos pelo DataChannel. Não sabe
+ * nada sobre como a fila de arquivos é montada ou renderizada — só recebe
+ * arquivos pra enviar e reporta status/progresso pra fora.
+ */
 export function useP2PSender({ onQueueItemStatusChange, getQueueSnapshot }: UseP2PSenderParams) {
   const [status, setStatus] = useState<SessionStatus>('idle');
   const [progress, setProgress] = useState(0);
@@ -92,6 +97,8 @@ export function useP2PSender({ onQueueItemStatusChange, getQueueSnapshot }: UseP
         }
       } else if (event.type === 'connection-error') {
         toast.error(event.message || 'Erro na conexão P2P.');
+      } else if (event.type === 'fallback-active') {
+        toast.warning(event.message || 'Usando modo de compatibilidade — a transferência continua, só que mais devagar.');
       } else if (event.type === 'peer-disconnected') {
         toast.info('O destinatário saiu da sala.');
       }

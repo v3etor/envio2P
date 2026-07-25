@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 460" font-family="system-ui, sans-serif">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#ea580c" />
+    </marker>
+    <marker id="arrowDim" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#71717a" />
+    </marker>
+  </defs>
+
+  <rect width="820" height="460" rx="20" fill="#09090b" />
+
+  <!-- Servidor de sinalizacao -->
+  <rect x="300" y="30" width="220" height="86" rx="16" fill="#18181b" stroke="#3f3f46" stroke-width="1.5" />
+  <text x="410" y="66" text-anchor="middle" fill="#f4f4f5" font-size="16" font-weight="700">Servidor de</text>
+  <text x="410" y="86" text-anchor="middle" fill="#f4f4f5" font-size="16" font-weight="700">Sinalização</text>
+  <text x="410" y="104" text-anchor="middle" fill="#a1a1aa" font-size="11">WebSocket · Node.js</text>
+
+  <!-- Navegador remetente -->
+  <rect x="40" y="290" width="220" height="100" rx="16" fill="#18181b" stroke="#3f3f46" stroke-width="1.5" />
+  <text x="150" y="330" text-anchor="middle" fill="#f4f4f5" font-size="15" font-weight="700">Navegador</text>
+  <text x="150" y="350" text-anchor="middle" fill="#f4f4f5" font-size="15" font-weight="700">do Remetente</text>
+  <text x="150" y="372" text-anchor="middle" fill="#a1a1aa" font-size="11">seleciona os arquivos</text>
+
+  <!-- Navegador destinatario -->
+  <rect x="560" y="290" width="220" height="100" rx="16" fill="#18181b" stroke="#3f3f46" stroke-width="1.5" />
+  <text x="670" y="330" text-anchor="middle" fill="#f4f4f5" font-size="15" font-weight="700">Navegador</text>
+  <text x="670" y="350" text-anchor="middle" fill="#f4f4f5" font-size="15" font-weight="700">do Destinatário</text>
+  <text x="670" y="372" text-anchor="middle" fill="#a1a1aa" font-size="11">recebe e confirma o download</text>
+
+  <!-- Linhas tracejadas: handshake via servidor -->
+  <path d="M 220 290 C 260 220, 300 170, 340 120" fill="none" stroke="#71717a" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#arrowDim)" />
+  <path d="M 600 290 C 560 220, 520 170, 480 120" fill="none" stroke="#71717a" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#arrowDim)" />
+
+  <text x="150" y="205" fill="#a1a1aa" font-size="11">1. offer / answer</text>
+  <text x="150" y="219" fill="#a1a1aa" font-size="11">   / ICE candidates</text>
+
+  <!-- Linha solida: WebRTC P2P direto -->
+  <line x1="260" y1="340" x2="560" y2="340" stroke="#ea580c" stroke-width="3" marker-end="url(#arrow)" marker-start="url(#arrow)" />
+  <rect x="330" y="410" width="160" height="34" rx="8" fill="#18181b" stroke="#ea580c" stroke-width="1" />
+  <text x="410" y="431" text-anchor="middle" fill="#fb923c" font-size="12" font-weight="600">STUN / TURN (NAT)</text>
+
+  <text x="410" y="298" text-anchor="middle" fill="#fb923c" font-size="12" font-weight="700">2. Arquivo via WebRTC</text>
+  <text x="410" y="314" text-anchor="middle" fill="#fb923c" font-size="11">(P2P, criptografado — DTLS)</text>
+
+  <text x="410" y="20" text-anchor="middle" fill="#52525b" font-size="10" letter-spacing="1">ARQUITETURA — ENVIO2P</text>
+</svg>
