@@ -85,10 +85,15 @@ export class WebRtcConnectionService implements IConnectionService {
     // a banda disponível.
     private static readonly MAX_BUFFERED_AMOUNT = 16 * 1024 * 1024;
     private static readonly BUFFERED_AMOUNT_LOW_THRESHOLD = 4 * 1024 * 1024;
-    // Se o buffer não esvaziar nesse tempo, algo travou de verdade (rede
-    // caiu, canal morreu sem disparar onclose) — melhor falhar esse arquivo
-    // e seguir pros próximos da fila do que ficar esperando pra sempre.
-    private static readonly BUFFER_DRAIN_TIMEOUT_MS = 20000;
+    // Não é um timeout fixo — é detecção de estagnação de verdade. Uma
+    // conexão via relay TURN pode ser bem mais lenta que uma direta e ainda
+    // assim estar funcionando normalmente; um timeout curto e fixo (como
+    // tínhamos antes) derrubava transferências legítimas só porque eram
+    // lentas. Só consideramos travado se o buffer ficar SEM NENHUM
+    // progresso por esse tempo — se estiver esvaziando, mesmo devagar,
+    // continuamos esperando.
+    private static readonly BUFFER_STALL_CHECK_INTERVAL_MS = 2000;
+    private static readonly BUFFER_STALL_TIMEOUT_MS = 45000;
 
     private rtcConfig: RTCConfiguration = {
         iceServers: [
@@ -448,18 +453,37 @@ export class WebRtcConnectionService implements IConnectionService {
 
             dc.bufferedAmountLowThreshold = WebRtcConnectionService.BUFFERED_AMOUNT_LOW_THRESHOLD;
 
-            const timeoutId = setTimeout(() => {
+            let lastBufferedAmount = dc.bufferedAmount;
+            let lastProgressAt = Date.now();
+
+            const cleanup = () => {
                 dc.removeEventListener('bufferedamountlow', onLow);
-                console.error('[datachannel] timeout esperando o buffer esvaziar — canal parece travado.');
-                reject(new Error('Timeout esperando o canal de dados ficar livre para envio.'));
-            }, WebRtcConnectionService.BUFFER_DRAIN_TIMEOUT_MS);
+                clearInterval(stallCheckId);
+            };
 
             const onLow = () => {
-                clearTimeout(timeoutId);
-                dc.removeEventListener('bufferedamountlow', onLow);
+                cleanup();
                 resolve();
             };
             dc.addEventListener('bufferedamountlow', onLow);
+
+            const stallCheckId = setInterval(() => {
+                const current = dc.bufferedAmount;
+
+                if (current < lastBufferedAmount) {
+                    // Drenando, mesmo que devagar (relay TURN costuma ser
+                    // assim) — continua esperando normalmente.
+                    lastBufferedAmount = current;
+                    lastProgressAt = Date.now();
+                    return;
+                }
+
+                if (Date.now() - lastProgressAt > WebRtcConnectionService.BUFFER_STALL_TIMEOUT_MS) {
+                    cleanup();
+                    console.error(`[datachannel] buffer sem nenhum progresso há mais de ${WebRtcConnectionService.BUFFER_STALL_TIMEOUT_MS / 1000}s — canal realmente travado.`);
+                    reject(new Error('Canal de dados travado — sem progresso no envio.'));
+                }
+            }, WebRtcConnectionService.BUFFER_STALL_CHECK_INTERVAL_MS);
         });
     }
 
