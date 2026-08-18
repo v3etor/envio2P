@@ -85,6 +85,10 @@ export class WebRtcConnectionService implements IConnectionService {
     // a banda disponível.
     private static readonly MAX_BUFFERED_AMOUNT = 16 * 1024 * 1024;
     private static readonly BUFFERED_AMOUNT_LOW_THRESHOLD = 4 * 1024 * 1024;
+    // Se o buffer não esvaziar nesse tempo, algo travou de verdade (rede
+    // caiu, canal morreu sem disparar onclose) — melhor falhar esse arquivo
+    // e seguir pros próximos da fila do que ficar esperando pra sempre.
+    private static readonly BUFFER_DRAIN_TIMEOUT_MS = 20000;
 
     private rtcConfig: RTCConfiguration = {
         iceServers: [
@@ -187,6 +191,9 @@ export class WebRtcConnectionService implements IConnectionService {
 
         if (!this.dataChannel || this.dataChannel.readyState !== 'open') {
             throw new Error('Canal de dados não está aberto para envio.');
+        }
+        if (this.dataChannel.bufferedAmount > WebRtcConnectionService.MAX_BUFFERED_AMOUNT) {
+            console.warn('[datachannel] enviando mensagem de controle com o buffer já congestionado:', this.dataChannel.bufferedAmount);
         }
         this.dataChannel.send(JSON.stringify(data));
     }
@@ -435,11 +442,20 @@ export class WebRtcConnectionService implements IConnectionService {
     }
 
     private waitForBufferDrain(): Promise<void> {
-        return new Promise((resolve) => {
+        return new Promise((resolve, reject) => {
             const dc = this.dataChannel;
             if (!dc) return resolve();
+
             dc.bufferedAmountLowThreshold = WebRtcConnectionService.BUFFERED_AMOUNT_LOW_THRESHOLD;
+
+            const timeoutId = setTimeout(() => {
+                dc.removeEventListener('bufferedamountlow', onLow);
+                console.error('[datachannel] timeout esperando o buffer esvaziar — canal parece travado.');
+                reject(new Error('Timeout esperando o canal de dados ficar livre para envio.'));
+            }, WebRtcConnectionService.BUFFER_DRAIN_TIMEOUT_MS);
+
             const onLow = () => {
+                clearTimeout(timeoutId);
                 dc.removeEventListener('bufferedamountlow', onLow);
                 resolve();
             };

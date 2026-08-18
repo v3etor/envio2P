@@ -6,25 +6,32 @@ import type { FileMetadata } from '../core/interfaces/IFileTransferService';
 
 const fileTransferService = new FileTransferService();
 
-export type ReceiverStatus = 'connecting' | 'transferring' | 'confirm-download' | 'done';
+export type ReceivedFileStatus = 'receiving' | 'ready' | 'downloaded';
+
+export interface ReceivedFileEntry {
+  id: string;
+  meta: FileMetadata;
+  blob: Blob | null; // null enquanto ainda está chegando, ou depois de baixado (liberado da memória)
+  status: ReceivedFileStatus;
+}
 
 /**
- * Dono da conexão WebRTC do lado do destinatário: entra na sala, escuta
- * metadata de arquivo, monta os chunks recebidos e reporta progresso.
- * Quando a montagem termina, NÃO baixa sozinho — guarda o Blob e espera
- * confirmação do usuário (`confirmDownload`), quem realmente decide se
- * salva o arquivo é a UI.
+ * Dono da conexão WebRTC do lado do destinatário. Diferente da versão
+ * anterior, guarda TODOS os arquivos recebidos numa fila (`files`) — antes
+ * só existia uma variável única pro "arquivo pronto pra baixar", e cada
+ * arquivo novo sobrescrevia o anterior antes do usuário conseguir baixar,
+ * perdendo tudo menos o último.
  */
 export function useP2PReceiver(roomId: string) {
-  const [status, setStatus] = useState<ReceiverStatus>('connecting');
-  const [progress, setProgress] = useState(0);
-  const [fileMeta, setFileMeta] = useState<FileMetadata | null>(null);
+  const [files, setFiles] = useState<ReceivedFileEntry[]>([]);
+  const [currentProgress, setCurrentProgress] = useState(0);
+  const [isWaitingForFirstFile, setIsWaitingForFirstFile] = useState(true);
 
-  // Handler do arquivo em andamento. Um novo file-meta troca esse handler
-  // por um novo, com buffer de chunks zerado — sem risco de misturar bytes
-  // de arquivos diferentes na mesma sala.
+  const filesRef = useRef<ReceivedFileEntry[]>([]);
   const activeHandlerRef = useRef<{ handleChunk: (chunk: ArrayBuffer) => void } | null>(null);
-  const pendingBlobRef = useRef<Blob | null>(null);
+  const idCounterRef = useRef(0);
+
+  const syncFiles = () => setFiles([...filesRef.current]);
 
   useEffect(() => {
     if (!roomId) return;
@@ -35,7 +42,7 @@ export function useP2PReceiver(roomId: string) {
       if (event.type === 'connection-error') {
         toast.error(event.message || 'Erro na conexão P2P.');
       } else if (event.type === 'fallback-active') {
-        toast.warning(event.message || 'Usando modo de compatibilidade — a transferência continua, só que mais devagar.');
+        toast.warning(event.message || 'Usando modo de compatibilidade — mais lento, mas funciona.');
       } else if (event.type === 'peer-disconnected') {
         toast.info('O remetente saiu da sala.');
       }
@@ -49,17 +56,22 @@ export function useP2PReceiver(roomId: string) {
           type: data.mime || 'application/octet-stream'
         };
 
-        setFileMeta(meta);
-        setProgress(0);
-        setStatus('transferring');
-        toast.info('Arquivo recebido! Iniciando download...');
+        const id = `r${idCounterRef.current++}`;
+        filesRef.current = [...filesRef.current, { id, meta, blob: null, status: 'receiving' }];
+        syncFiles();
+        setCurrentProgress(0);
+        setIsWaitingForFirstFile(false);
+        toast.info(`Recebendo "${meta.name}"...`);
 
         activeHandlerRef.current = fileTransferService.receiveAndAssembleFile(
           meta,
-          (p) => setProgress(p.percentage),
+          (p) => setCurrentProgress(p.percentage),
           (blob) => {
-            pendingBlobRef.current = blob;
-            setStatus('confirm-download');
+            filesRef.current = filesRef.current.map((f) =>
+              f.id === id ? { ...f, blob, status: 'ready' as const } : f
+            );
+            syncFiles();
+            toast.success(`"${meta.name}" pronto para baixar.`);
           }
         );
       }
@@ -79,35 +91,46 @@ export function useP2PReceiver(roomId: string) {
     };
   }, [roomId]);
 
-  const resetForNextFile = () => {
-    pendingBlobRef.current = null;
-    setStatus('connecting');
-    setProgress(0);
-    setFileMeta(null);
-  };
+  const downloadFile = (id: string) => {
+    const entry = filesRef.current.find((f) => f.id === id);
+    if (!entry || !entry.blob) return;
 
-  const confirmDownload = () => {
-    const blob = pendingBlobRef.current;
-    if (!blob || !fileMeta) return;
-
-    const url = URL.createObjectURL(blob);
+    const url = URL.createObjectURL(entry.blob);
     const anchor = document.createElement('a');
     anchor.href = url;
-    anchor.download = fileMeta.name;
+    anchor.download = entry.meta.name;
     document.body.appendChild(anchor);
     anchor.click();
     document.body.removeChild(anchor);
     URL.revokeObjectURL(url);
 
-    pendingBlobRef.current = null;
-    setStatus('done');
-    toast.success('Download guardado com sucesso!');
+    // Solta a referência do Blob assim que baixado — evita acumular vários
+    // arquivos grandes na memória do navegador ao mesmo tempo.
+    filesRef.current = filesRef.current.map((f) =>
+      f.id === id ? { ...f, blob: null, status: 'downloaded' as const } : f
+    );
+    syncFiles();
+    toast.success(`"${entry.meta.name}" salvo com sucesso!`);
   };
 
-  const declineDownload = () => {
-    pendingBlobRef.current = null;
-    resetForNextFile();
+  const downloadAllReady = () => {
+    filesRef.current.filter((f) => f.status === 'ready').forEach((f) => downloadFile(f.id));
   };
 
-  return { status, progress, fileMeta, resetForNextFile, confirmDownload, declineDownload };
+  const dismissFile = (id: string) => {
+    filesRef.current = filesRef.current.filter((f) => f.id !== id);
+    syncFiles();
+  };
+
+  const readyCount = files.filter((f) => f.status === 'ready').length;
+
+  return {
+    files,
+    currentProgress,
+    isWaitingForFirstFile,
+    readyCount,
+    downloadFile,
+    downloadAllReady,
+    dismissFile
+  };
 }

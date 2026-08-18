@@ -184,7 +184,7 @@ export const SenderCard: React.FC = () => {
                   {item.status === 'queued' && <File size={16} className="text-zinc-600 shrink-0" />}
                   {item.status === 'error' && <AlertCircle size={16} className="text-red-500 shrink-0" />}
                   <p className="flex-1 min-w-0 text-xs text-zinc-300 truncate">{item.file.name}</p>
-                  {item.status === 'sending' && <span className="text-[10px] text-orange-500 font-semibold shrink-0">{sender.progress}%</span>}
+                  {item.status === 'sending' && <span className="text-[10px] text-orange-500 font-semibold shrink-0">{sender.progress === 0 ? 'preparando...' : `${sender.progress}%`}</span>}
                 </div>
               ))}
             </div>
@@ -247,8 +247,8 @@ export const SenderCard: React.FC = () => {
             {sender.status === 'transferring' && (
               <div className="space-y-2 text-left">
                 <div className="flex justify-between text-xs font-medium text-zinc-400">
-                  <span>Transferindo via canal de dados...</span>
-                  <span className="text-orange-500 font-bold">{sender.progress}%</span>
+                  <span>{sender.progress === 0 ? 'Preparando arquivo...' : 'Transferindo via canal de dados...'}</span>
+                  <span className="text-orange-500 font-bold">{sender.progress === 0 ? '' : `${sender.progress}%`}</span>
                 </div>
                 <div className="w-full rounded-full h-1.5 overflow-hidden bg-zinc-800">
                   <div style={{ width: `${sender.progress}%` }} className="h-full bg-orange-500 transition-all duration-75" />
