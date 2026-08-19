@@ -84,6 +84,13 @@ export class WebRtcConnectionService implements IConnectionService {
     // throughput. Valores maiores mantêm mais dados "em voo" e usam melhor
     // a banda disponível.
     private static readonly MAX_BUFFERED_AMOUNT = 16 * 1024 * 1024;
+    // 16KB é o valor historicamente seguro e suportado por qualquer
+    // navegador/versão de RTCDataChannel — usado como padrão quando não dá
+    // pra descobrir o limite real negociado pela conexão.
+    private static readonly DEFAULT_CHUNK_SIZE = 16 * 1024;
+    // Mesmo que o navegador reporte um limite maior, nunca ultrapassa isso
+    // — é só um teto de segurança extra.
+    private static readonly MAX_SAFE_CHUNK_SIZE = 256 * 1024;
     private static readonly BUFFERED_AMOUNT_LOW_THRESHOLD = 4 * 1024 * 1024;
     // Não é um timeout fixo — é detecção de estagnação de verdade. Uma
     // conexão via relay TURN pode ser bem mais lenta que uma direta e ainda
@@ -220,6 +227,29 @@ export class WebRtcConnectionService implements IConnectionService {
             return this.socket?.readyState === WebSocket.OPEN;
         }
         return this.dataChannel?.readyState === 'open';
+    }
+
+    getMaxChunkSize(): number {
+        // Fallback sempre é usado através do socket de sinalização, que
+        // não tem essa restrição de mensagem do SCTP — pode usar o valor
+        // padrão sem risco.
+        if (this.usingFallback) {
+            return WebRtcConnectionService.DEFAULT_CHUNK_SIZE;
+        }
+
+        const negotiated = this.peerConnection?.sctp?.maxMessageSize;
+        if (!negotiated || !Number.isFinite(negotiated) || negotiated <= 0) {
+            return WebRtcConnectionService.DEFAULT_CHUNK_SIZE;
+        }
+
+        // Deixa uma margem (90% do limite negociado) e nunca sai da faixa
+        // [DEFAULT, MAX_SAFE] — evita tanto mandar grande demais quanto
+        // desperdiçar performance à toa se o limite reportado for enorme.
+        const withMargin = Math.floor(negotiated * 0.9);
+        return Math.min(
+            Math.max(withMargin, WebRtcConnectionService.DEFAULT_CHUNK_SIZE),
+            WebRtcConnectionService.MAX_SAFE_CHUNK_SIZE
+        );
     }
 
     disconnect(): void {
@@ -498,6 +528,7 @@ export class WebRtcConnectionService implements IConnectionService {
                 this.fallbackTimeoutId = null;
             }
             console.log('[datachannel] aberto — conexão P2P direta confirmada.');
+            console.log('[datachannel] SCTP maxMessageSize negociado:', this.peerConnection?.sctp?.maxMessageSize, '→ chunk size escolhido:', this.getMaxChunkSize());
             this.logConnectionStats('datachannel-open');
             this.notifyStatusChange({ type: 'peer-connected' });
         };

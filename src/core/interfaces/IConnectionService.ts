@@ -21,6 +21,12 @@ export interface IConnectionService {
 
     isChannelOpen(): boolean;
 
+    // Tamanho máximo seguro de chunk pra ESSA conexão específica — consulta
+    // o limite real negociado pelo SCTP (varia por navegador/rede/relay),
+    // em vez de assumir um valor fixo que pode não caber e fazer os envios
+    // ficarem "presos" sem erro nenhum.
+    getMaxChunkSize(): number;
+
     onConnectionStatusChange(callback: (event: ConnectionEvent) => void): void;
 
     disconnect(): void;

@@ -2,10 +2,6 @@ import type { IConnectionService } from "../interfaces/IConnectionService";
 import type { FileMetadata, IFileTransferService, TransferProgress } from "../interfaces/IFileTransferService";
 
 export class FileTransferService implements IFileTransferService {
-    // 256KB por chunk — dentro do limite seguro de mensagem do DataChannel
-    // em navegadores modernos. Chunks maiores reduzem a sobrecarga de
-    // overhead por mensagem e melhoram bastante o throughput.
-    private CHUNK_SIZE = 256 * 1024;
 
     async sendLargeFile(
         file: File,
@@ -15,6 +11,12 @@ export class FileTransferService implements IFileTransferService {
         const totalBytes = file.size;
         let byteTransferred = 0;
         const startTime = Date.now();
+
+        // Consulta o limite real negociado por ESSA conexão, em vez de usar
+        // um valor fixo — um chunk maior que o suportado fica "preso" no
+        // buffer sem erro nenhum (o navegador aceita o send(), mas nunca
+        // entrega o pacote).
+        const chunkSize = connection.getMaxChunkSize();
 
         const stream = file.stream();
         const reader = stream.getReader();
@@ -26,7 +28,7 @@ export class FileTransferService implements IFileTransferService {
 
                 let offset = 0;
                 while (offset < value.byteLength) {
-                    const currentChunkSize = Math.min(this.CHUNK_SIZE, value.byteLength - offset);
+                    const currentChunkSize = Math.min(chunkSize, value.byteLength - offset);
 
                     const safeChunk = value.subarray(offset, offset + currentChunkSize);
 
