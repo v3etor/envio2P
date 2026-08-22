@@ -56,11 +56,25 @@ export class WebRtcConnectionService implements IConnectionService {
     private socket: WebSocket | null = null;
 
     private role: 'sender' | 'receiver' = 'sender';
+    private roomId: string = '';
 
     private remoteDescriptionSet = false;
     private pendingCandidates: RTCIceCandidateInit[] = [];
     // Mensagens que tentaram sair antes do socket de sinalização abrir.
     private outgoingQueue: unknown[] = [];
+
+    // Reconexão do socket de sinalização: se ele cair no meio de uma
+    // transferência (rede instável, proxy derrubando conexão ociosa), sem
+    // isso a sessão inteira morria ali — e quanto maior o arquivo, mais
+    // tempo a transferência leva, mais chance de pegar uma queda no meio.
+    private intentionalClose = false;
+    private reconnectAttempts = 0;
+    private reconnectTimeoutId: ReturnType<typeof setTimeout> | null = null;
+    private pingIntervalId: ReturnType<typeof setInterval> | null = null;
+    private periodicStatsIntervalId: ReturnType<typeof setInterval> | null = null;
+    private static readonly PERIODIC_STATS_INTERVAL_MS = 10000;
+    private static readonly MAX_RECONNECT_ATTEMPTS = 8;
+    private static readonly PING_INTERVAL_MS = 20000;
 
     // Modo de compatibilidade: quando o P2P direto não fecha a tempo (ou
     // falha), os chunks/mensagens passam a trafegar pelo próprio socket de
@@ -77,13 +91,17 @@ export class WebRtcConnectionService implements IConnectionService {
     private onMessageReceivedCallback: ((data: any) => void) | null = null;
     private onStatusChangeCallback: ((event: ConnectionEvent) => void) | null = null;
 
-    // Buffer bem maior antes de pausar (16MB) e uma margem mais alta pra
-    // retomar (4MB). Com 1MB/256KB o canal ficava ocioso entre pausa e
-    // retomada com muita frequência, sobretudo em conexões com latência
-    // maior (relay TURN, redes móveis) — isso sozinho derrubava bastante o
-    // throughput. Valores maiores mantêm mais dados "em voo" e usam melhor
-    // a banda disponível.
-    private static readonly MAX_BUFFERED_AMOUNT = 16 * 1024 * 1024;
+    // Controle de fluxo apertado: manda rápido até acumular no máximo 4MB
+    // sem confirmação, aí PARA e só volta a enviar quando esvaziar até 1MB.
+    // Valores grandes demais (tínhamos 16MB/4MB) deixam acumular volume
+    // enorme de dados não confirmados de uma vez — em conexões mais lentas
+    // (relay TURN, mais latência) isso parece "travado" quando na verdade
+    // é só uma fila gigante que demora MUITO pra escoar. Com um teto baixo
+    // e uma meta de esvaziamento também baixa, a taxa fica controlada e
+    // qualquer travamento de verdade fica óbvio nos logs (não escoar nem
+    // 1MB em dezenas de segundos não tem como ser só "lento").
+    private static readonly MAX_BUFFERED_AMOUNT = 4 * 1024 * 1024;
+    private static readonly BUFFERED_AMOUNT_LOW_THRESHOLD = 1 * 1024 * 1024;
     // 16KB é o valor historicamente seguro e suportado por qualquer
     // navegador/versão de RTCDataChannel — usado como padrão quando não dá
     // pra descobrir o limite real negociado pela conexão.
@@ -91,14 +109,10 @@ export class WebRtcConnectionService implements IConnectionService {
     // Mesmo que o navegador reporte um limite maior, nunca ultrapassa isso
     // — é só um teto de segurança extra.
     private static readonly MAX_SAFE_CHUNK_SIZE = 256 * 1024;
-    private static readonly BUFFERED_AMOUNT_LOW_THRESHOLD = 4 * 1024 * 1024;
-    // Não é um timeout fixo — é detecção de estagnação de verdade. Uma
-    // conexão via relay TURN pode ser bem mais lenta que uma direta e ainda
-    // assim estar funcionando normalmente; um timeout curto e fixo (como
-    // tínhamos antes) derrubava transferências legítimas só porque eram
-    // lentas. Só consideramos travado se o buffer ficar SEM NENHUM
-    // progresso por esse tempo — se estiver esvaziando, mesmo devagar,
-    // continuamos esperando.
+    // Detecção de estagnação (não é um timeout fixo de espera): só
+    // consideramos travado se o buffer ficar SEM NENHUM progresso por esse
+    // tempo. Loga o valor a cada checagem pra dar visibilidade real do que
+    // está acontecendo (drenando devagar vs. parado de vez).
     private static readonly BUFFER_STALL_CHECK_INTERVAL_MS = 2000;
     private static readonly BUFFER_STALL_TIMEOUT_MS = 45000;
 
@@ -253,7 +267,11 @@ export class WebRtcConnectionService implements IConnectionService {
     }
 
     disconnect(): void {
+        this.intentionalClose = true;
         if (this.fallbackTimeoutId) clearTimeout(this.fallbackTimeoutId);
+        if (this.reconnectTimeoutId) clearTimeout(this.reconnectTimeoutId);
+        this.stopPing();
+        this.stopPeriodicStats();
         this.clearDisconnectGrace();
         this.dataChannel?.close();
         this.peerConnection?.close();
@@ -287,20 +305,34 @@ export class WebRtcConnectionService implements IConnectionService {
     }
 
     private async sendChunkViaFallback(chunk: ArrayBuffer): Promise<void> {
-        const socket = this.socket;
-        if (!socket || socket.readyState !== WebSocket.OPEN) {
-            throw new Error('Conexão de fallback não está disponível.');
+        const payload = { type: 'fallback-chunk', data: arrayBufferToBase64(chunk) };
+
+        if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
+            // Socket caiu ou está no meio de uma reconexão — enfileira em
+            // vez de perder o chunk. Sai assim que a reconexão terminar
+            // (mesma fila usada pelas mensagens de sinalização).
+            console.warn('[fallback] socket indisponível no momento do envio — chunk enfileirado até reconectar.');
+            this.outgoingQueue.push(payload);
+            return;
         }
-        if (socket.bufferedAmount > WebRtcConnectionService.MAX_BUFFERED_AMOUNT) {
+
+        if (this.socket.bufferedAmount > WebRtcConnectionService.MAX_BUFFERED_AMOUNT) {
             await this.waitForSocketDrain();
         }
-        socket.send(JSON.stringify({ type: 'fallback-chunk', data: arrayBufferToBase64(chunk) }));
+
+        // Reconfirma depois de esperar — pode ter caído durante a espera.
+        if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
+            this.outgoingQueue.push(payload);
+            return;
+        }
+
+        this.socket.send(JSON.stringify(payload));
     }
 
     private waitForSocketDrain(): Promise<void> {
         return new Promise((resolve) => {
             const check = () => {
-                if (!this.socket || this.socket.bufferedAmount <= WebRtcConnectionService.BUFFERED_AMOUNT_LOW_THRESHOLD) {
+                if (!this.socket || this.socket.readyState !== WebSocket.OPEN || this.socket.bufferedAmount <= WebRtcConnectionService.BUFFERED_AMOUNT_LOW_THRESHOLD) {
                     resolve();
                 } else {
                     setTimeout(check, 50);
@@ -313,8 +345,15 @@ export class WebRtcConnectionService implements IConnectionService {
     // --- Sinalização ---------------------------------------------------
 
     private connectSignalingSocket(roomId: string, role: 'sender' | 'receiver'): Promise<void> {
+        this.roomId = roomId;
+        this.role = role;
+        this.intentionalClose = false;
+        return this.openSignalingSocket();
+    }
+
+    private openSignalingSocket(): Promise<void> {
         return new Promise((resolve, reject) => {
-            const url = `${SIGNALING_WS_URL}?roomId=${encodeURIComponent(roomId)}&role=${role}`;
+            const url = `${SIGNALING_WS_URL}?roomId=${encodeURIComponent(this.roomId)}&role=${this.role}`;
             console.log('[signaling] conectando em', url);
             const socket = new WebSocket(url);
             this.socket = socket;
@@ -329,6 +368,8 @@ export class WebRtcConnectionService implements IConnectionService {
             socket.onopen = () => {
                 console.log('[signaling] socket aberto');
                 clearTimeout(timeoutId);
+                this.reconnectAttempts = 0;
+                this.startPing();
                 for (const msg of this.outgoingQueue) socket.send(JSON.stringify(msg));
                 this.outgoingQueue = [];
                 resolve();
@@ -342,6 +383,10 @@ export class WebRtcConnectionService implements IConnectionService {
                     console.error('[signaling] mensagem inválida:', err);
                     return;
                 }
+
+                // Keepalive — não é sinalização nem dado, só mantém a
+                // conexão viva pra proxies não derrubarem por "ociosidade".
+                if (message.type === 'pong') return;
 
                 // Mensagens do modo de compatibilidade não passam pela
                 // negociação WebRTC — vão direto pros callbacks de dados.
@@ -360,16 +405,58 @@ export class WebRtcConnectionService implements IConnectionService {
 
             socket.onerror = (err) => {
                 console.error('[signaling] erro no socket:', err);
-                this.notifyStatusChange({
-                    type: 'connection-error',
-                    message: 'Erro na conexão com o servidor de sinalização.'
-                });
             };
 
             socket.onclose = (event) => {
                 console.log('[signaling] socket fechado. code =', event.code, 'reason =', event.reason);
+                this.stopPing();
+
+                if (this.intentionalClose) return;
+
+                // O socket caiu sem ter sido a gente que pediu — tenta
+                // reconectar sozinho em vez de deixar a sessão morrer ali.
+                // Offer/answer/DataChannel já negociados continuam válidos;
+                // só o canal de sinalização precisa voltar.
+                this.scheduleReconnect();
             };
         });
+    }
+
+    private scheduleReconnect(): void {
+        if (this.reconnectAttempts >= WebRtcConnectionService.MAX_RECONNECT_ATTEMPTS) {
+            console.error('[signaling] limite de tentativas de reconexão atingido, desistindo.');
+            this.notifyStatusChange({
+                type: 'connection-error',
+                message: 'Conexão com o servidor de sinalização perdida e não foi possível reconectar.'
+            });
+            return;
+        }
+
+        const delay = Math.min(1000 * 2 ** this.reconnectAttempts, 15000);
+        this.reconnectAttempts++;
+        console.warn(`[signaling] reconectando em ${delay}ms (tentativa ${this.reconnectAttempts}/${WebRtcConnectionService.MAX_RECONNECT_ATTEMPTS})`);
+
+        this.reconnectTimeoutId = setTimeout(() => {
+            this.openSignalingSocket().catch((err) => {
+                console.error('[signaling] falha ao reconectar:', err);
+            });
+        }, delay);
+    }
+
+    private startPing(): void {
+        this.stopPing();
+        this.pingIntervalId = setInterval(() => {
+            if (this.socket?.readyState === WebSocket.OPEN) {
+                this.socket.send(JSON.stringify({ type: 'ping' }));
+            }
+        }, WebRtcConnectionService.PING_INTERVAL_MS);
+    }
+
+    private stopPing(): void {
+        if (this.pingIntervalId) {
+            clearInterval(this.pingIntervalId);
+            this.pingIntervalId = null;
+        }
     }
 
     private sendSignalingMessage(data: unknown): void {
@@ -439,6 +526,24 @@ export class WebRtcConnectionService implements IConnectionService {
 
     // --- Diagnóstico -----------------------------------------------------
 
+    // Loga o par de candidatos, RTT e bytes trocados periodicamente enquanto
+    // o canal está aberto — dá pra acompanhar no console se a taxa está
+    // caindo, se trocou de candidato, se o RTT está subindo (sinal de
+    // congestionamento no relay TURN), em vez de só ver um snapshot único.
+    private startPeriodicStats(): void {
+        this.stopPeriodicStats();
+        this.periodicStatsIntervalId = setInterval(() => {
+            this.logConnectionStats('periodico');
+        }, WebRtcConnectionService.PERIODIC_STATS_INTERVAL_MS);
+    }
+
+    private stopPeriodicStats(): void {
+        if (this.periodicStatsIntervalId) {
+            clearInterval(this.periodicStatsIntervalId);
+            this.periodicStatsIntervalId = null;
+        }
+    }
+
     // Dump do par de candidatos realmente em uso (host/srflx/relay), RTT e
     // bytes trocados. É a forma mais confiável de confirmar se a negociação
     // "deu certo" só no papel (signalingState estável) mas sem fluxo real
@@ -485,6 +590,7 @@ export class WebRtcConnectionService implements IConnectionService {
 
             let lastBufferedAmount = dc.bufferedAmount;
             let lastProgressAt = Date.now();
+            console.log(`[datachannel] pausado — buffer em ${(lastBufferedAmount / 1024).toFixed(0)}KB, esperando cair até ${(WebRtcConnectionService.BUFFERED_AMOUNT_LOW_THRESHOLD / 1024).toFixed(0)}KB...`);
 
             const cleanup = () => {
                 dc.removeEventListener('bufferedamountlow', onLow);
@@ -492,6 +598,7 @@ export class WebRtcConnectionService implements IConnectionService {
             };
 
             const onLow = () => {
+                console.log('[datachannel] buffer esvaziado, retomando envio.');
                 cleanup();
                 resolve();
             };
@@ -499,6 +606,10 @@ export class WebRtcConnectionService implements IConnectionService {
 
             const stallCheckId = setInterval(() => {
                 const current = dc.bufferedAmount;
+
+                // Log a cada checagem — dá visibilidade real se está
+                // drenando (mesmo que devagar), oscilando, ou parado de vez.
+                console.log(`[datachannel] buffer atual: ${(current / 1024).toFixed(0)}KB (${Date.now() - lastProgressAt}ms sem progresso)`);
 
                 if (current < lastBufferedAmount) {
                     // Drenando, mesmo que devagar (relay TURN costuma ser
@@ -511,6 +622,7 @@ export class WebRtcConnectionService implements IConnectionService {
                 if (Date.now() - lastProgressAt > WebRtcConnectionService.BUFFER_STALL_TIMEOUT_MS) {
                     cleanup();
                     console.error(`[datachannel] buffer sem nenhum progresso há mais de ${WebRtcConnectionService.BUFFER_STALL_TIMEOUT_MS / 1000}s — canal realmente travado.`);
+                    this.logConnectionStats('buffer-stall');
                     reject(new Error('Canal de dados travado — sem progresso no envio.'));
                 }
             }, WebRtcConnectionService.BUFFER_STALL_CHECK_INTERVAL_MS);
@@ -530,11 +642,13 @@ export class WebRtcConnectionService implements IConnectionService {
             console.log('[datachannel] aberto — conexão P2P direta confirmada.');
             console.log('[datachannel] SCTP maxMessageSize negociado:', this.peerConnection?.sctp?.maxMessageSize, '→ chunk size escolhido:', this.getMaxChunkSize());
             this.logConnectionStats('datachannel-open');
+            this.startPeriodicStats();
             this.notifyStatusChange({ type: 'peer-connected' });
         };
 
         this.dataChannel.onclose = () => {
             console.log('[datachannel] fechado');
+            this.stopPeriodicStats();
             this.notifyStatusChange({ type: 'peer-disconnected' });
         };
 
