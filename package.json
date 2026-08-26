@@ -1,7 +1,7 @@
 {
-  "name": "2p-send",
+  "name": "envio2p",
   "type": "module",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Front-end Astro para transferência de arquivos P2P",
   "engines": {
     "node": ">=22.12.0"

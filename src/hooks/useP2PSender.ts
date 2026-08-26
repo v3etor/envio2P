@@ -7,11 +7,24 @@ import type { QueueItem, QueueStatus } from './useFileQueue';
 
 const fileTransferService = new FileTransferService();
 
+// Deriva a URL HTTP do servidor de sinalização a partir da URL WS
+// configurada (ws:// -> http://, wss:// -> https://) — usada só pra
+// pedir um código de sala garantidamente livre antes de abrir o socket.
+const SIGNALING_WS_URL = (import.meta.env.PUBLIC_SIGNALING_WS_URL as string) || 'ws://localhost:8787';
+const SIGNALING_HTTP_URL = SIGNALING_WS_URL.replace(/^ws/, 'http');
+
 export type SessionStatus = 'idle' | 'connecting' | 'transferring' | 'done';
 
 interface UseP2PSenderParams {
   onQueueItemStatusChange: (index: number, status: QueueStatus) => void;
   getQueueSnapshot: () => QueueItem[];
+}
+
+// Gera um código de 4 dígitos localmente, só usado se o pedido ao servidor
+// falhar (rede instável bem no início) — melhor um risco pequeno de
+// colisão do que travar o usuário por completo.
+function randomFourDigitFallback(): string {
+  return String(Math.floor(1000 + Math.random() * 9000));
 }
 
 /**
@@ -78,7 +91,21 @@ export function useP2PSender({ onQueueItemStatusChange, getQueueSnapshot }: UseP
     hasSentInitialFileRef.current = false;
     setStatus('connecting');
 
-    const generatedId = Math.random().toString(36).substring(2, 8);
+    // Pede ao servidor um código de 4 dígitos que ele garante estar livre
+    // entre as salas ativas no momento — com só 10 mil combinações
+    // possíveis, gerar isso às cegas no navegador arriscaria duas pessoas
+    // caindo na mesma sala por coincidência.
+    let generatedId: string;
+    try {
+      const response = await fetch(`${SIGNALING_HTTP_URL}/room-code`);
+      if (!response.ok) throw new Error(`status ${response.status}`);
+      const data = await response.json();
+      generatedId = data.code;
+    } catch (err) {
+      console.error('[room-code] não foi possível obter código do servidor, usando fallback local:', err);
+      generatedId = randomFourDigitFallback();
+    }
+
     const originUrl = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:4321';
     setRoomUrl(`${originUrl}/sala/${generatedId}`);
     setRoomCode(generatedId);

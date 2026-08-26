@@ -1,12 +1,24 @@
 ---
 import { LogoLink } from "../components/react/LogoLink";
 import { SenderCard } from "../components/react/SenderCard";
+import { ThemeToggle } from "../components/react/ThemeToggle";
 import "../../src/styles/global.css";
 ---
 
 <html lang="pt-br">
   <head>
     <meta charset="utf-8" />
+    <!-- Aplica o tema salvo (ou a preferência do sistema) ANTES do
+         primeiro paint, pra não piscar tema errado por uma fração de
+         segundo ao carregar a página. -->
+    <script is:inline>
+      (function () {
+        var stored = localStorage.getItem('envio2p-theme');
+        var prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+        var dark = stored ? stored === 'dark' : prefersDark;
+        if (dark) document.documentElement.classList.add('dark');
+      })();
+    </script>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="alternate icon" href="/favicon.ico" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -14,15 +26,18 @@ import "../../src/styles/global.css";
   </head>
 
   <body
-    class="bg-zinc-950 text-zinc-200 h-screen overflow-y-auto flex flex-col justify-between antialiased selection:bg-orange-500/30 selection:text-orange-400"
+    class="bg-app text-body h-screen overflow-y-auto flex flex-col justify-between antialiased selection:bg-orange-500/30 selection:text-orange-400 transition-colors"
   >
     <header
       class="w-full max-w-6xl mx-auto px-6 py-4 flex justify-between items-center shrink-0"
     >
       <LogoLink client:load />
-      <div class="hidden sm:flex items-center gap-2 text-xs text-zinc-500">
-        <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-        Sinalização ativa
+      <div class="flex items-center gap-3">
+        <div class="hidden sm:flex items-center gap-2 text-xs text-muted">
+          <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+          Sinalização ativa
+        </div>
+        <ThemeToggle client:load />
       </div>
     </header>
 
@@ -30,11 +45,11 @@ import "../../src/styles/global.css";
       <div class="w-full max-w-md space-y-4 text-center">
         <div class="space-y-1">
           <h1
-            class="text-xl sm:text-2xl font-bold tracking-tight text-zinc-100"
+            class="text-xl sm:text-2xl font-bold tracking-tight text-heading"
           >
             Envie arquivos sem intermediários.
           </h1>
-          <p class="text-xs sm:text-sm text-zinc-400 max-w-xs mx-auto">
+          <p class="text-xs sm:text-sm text-body max-w-xs mx-auto">
             Direto do seu navegador para o destinatário, sem limites e seguro.
           </p>
         </div>
@@ -44,7 +59,7 @@ import "../../src/styles/global.css";
     </main>
 
     <footer
-      class="w-full max-w-6xl mx-auto px-6 py-4 text-center text-[10px] text-zinc-600 tracking-wide shrink-0"
+      class="w-full max-w-6xl mx-auto px-6 py-4 text-center text-[10px] text-muted tracking-wide shrink-0"
     >
       <p>© 2026 Envio2p • Tecnologia Peer-to-Peer.</p>
     </footer>

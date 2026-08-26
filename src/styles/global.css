@@ -4,6 +4,30 @@
 @theme {
   --color-zinc-900-custom: #18181b;
   --color-zinc-950-custom: #09090b;
+
+  /* Tokens semânticos de tema. A cor primária (laranja) fica FIXA nos dois
+     temas — só a base neutra (fundo/texto/bordas) muda. Usar essas em vez
+     de zinc-900/950/etc direto é o que permite trocar de tema sem precisar
+     duplicar classes com "dark:" em todo componente. */
+  --color-app: #fafafa;
+  --color-surface: #ffffff;
+  --color-surface-2: #f4f4f5;
+  --color-surface-hover: #e4e4e7;
+  --color-line: #e4e4e7;
+  --color-heading: #18181b;
+  --color-body: #52525b;
+  --color-muted: #a1a1aa;
+}
+
+.dark {
+  --color-app: #09090b;
+  --color-surface: #18181b;
+  --color-surface-2: #09090b;
+  --color-surface-hover: #3f3f46;
+  --color-line: #27272a;
+  --color-heading: #f4f4f5;
+  --color-body: #a1a1aa;
+  --color-muted: #52525b;
 }
 
 [data-sonner-toaster] {

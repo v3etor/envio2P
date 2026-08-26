@@ -6,6 +6,12 @@ import type { FileMetadata } from '../core/interfaces/IFileTransferService';
 
 const fileTransferService = new FileTransferService();
 
+// Intervalo entre cada download disparado pelo "Baixar todos". Navegadores
+// (Chrome principalmente) tratam vários downloads acionados no mesmo
+// instante como suspeitos e bloqueiam depois do primeiro — espaçando um
+// pouco, cada clique fica mais parecido com uma ação distinta.
+const BULK_DOWNLOAD_STAGGER_MS = 400;
+
 export type ReceivedFileStatus = 'receiving' | 'ready' | 'downloaded';
 
 export interface ReceivedFileEntry {
@@ -113,13 +119,26 @@ export function useP2PReceiver(roomId: string) {
     toast.success(`"${entry.meta.name}" salvo com sucesso!`);
   };
 
-  const downloadAllReady = () => {
-    filesRef.current.filter((f) => f.status === 'ready').forEach((f) => downloadFile(f.id));
-  };
-
   const dismissFile = (id: string) => {
     filesRef.current = filesRef.current.filter((f) => f.id !== id);
     syncFiles();
+  };
+
+  // Dispara os downloads em sequência, com um pequeno intervalo entre eles
+  // (em vez de todos no mesmo instante) — dá pro navegador tratar cada um
+  // como uma ação própria em vez de bloquear como "múltiplos downloads
+  // automáticos" depois do primeiro.
+  const downloadAllReady = () => {
+    const readyFiles = filesRef.current.filter((f) => f.status === 'ready');
+    if (readyFiles.length === 0) return;
+
+    if (readyFiles.length > 1) {
+      toast.info('Se o navegador perguntar, permita "vários downloads" pra baixar tudo de uma vez.');
+    }
+
+    readyFiles.forEach((entry, index) => {
+      setTimeout(() => downloadFile(entry.id), index * BULK_DOWNLOAD_STAGGER_MS);
+    });
   };
 
   const readyCount = files.filter((f) => f.status === 'ready').length;

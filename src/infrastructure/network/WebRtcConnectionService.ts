@@ -19,7 +19,11 @@ const TURN_CREDENTIAL = (import.meta.env.PUBLIC_TURN_CREDENTIAL as string) || ''
 // Em dev, o padrão aponta pro servidor rodando localmente.
 const SIGNALING_WS_URL = (import.meta.env.PUBLIC_SIGNALING_WS_URL as string) || 'ws://localhost:8787';
 
-const SOCKET_CONNECT_TIMEOUT_MS = 8000;
+// Railway (e plataformas parecidas) podem "dormir" o serviço após um
+// tempo sem uso — a primeira conexão do dia acorda o container, o que
+// pode levar bem mais que alguns segundos. 8s era curto demais e derrubava
+// a primeira tentativa antes mesmo do destinatário ter chance de entrar.
+const SOCKET_CONNECT_TIMEOUT_MS = 25000;
 // Tempo de tolerância depois que a negociação (offer/answer) terminou mas
 // o DataChannel ainda não abriu. Só conta a partir daí — não desde o
 // início da sala — porque o outro lado pode simplesmente ainda não ter

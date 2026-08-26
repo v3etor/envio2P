@@ -5,7 +5,7 @@ import React from 'react';
 // dependa de uma âncora estática do Astro perto de ilhas React.
 export const LogoLink: React.FC = () => {
   return (
-    <a href="/" aria-label="Ir para a página inicial" className="cursor-pointer select-none inline-block">
+    <a href="/" aria-label="Ir para a página inicial" className="cursor-pointer select-none inline-block text-heading">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 50" className="w-48 h-12">
         <defs>
           <linearGradient id="p2pGradient" x1="0%" y1="0%" x2="100%" y2="0%">
@@ -23,13 +23,13 @@ export const LogoLink: React.FC = () => {
           strokeDasharray="5 4"
         />
 
-        <text x="10" y="35" fontFamily="system-ui, sans-serif" fontWeight={800} fontSize={26} fill="#f4f4f5" letterSpacing="-0.5">
+        <text x="10" y="35" fontFamily="system-ui, sans-serif" fontWeight={800} fontSize={26} fill="currentColor" letterSpacing="-0.5">
           Envio
         </text>
         <text x="88" y="35" fontFamily="system-ui, sans-serif" fontWeight={900} fontSize={28} fill="#ea580c">
           2
         </text>
-        <text x="106" y="35" fontFamily="system-ui, sans-serif" fontWeight={700} fontSize={26} fill="#f4f4f5">
+        <text x="106" y="35" fontFamily="system-ui, sans-serif" fontWeight={700} fontSize={26} fill="currentColor">
           p
         </text>
 

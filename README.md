@@ -10,12 +10,12 @@
 </p>
 
 <h1 align="center">📮 Envio2p</h1>
-<p align="center"><em>Arraste o arquivo. Ele já foi.</em></p>
+<p align="center"><em>Arraste o arquivo. E ele já foi.</em></p>
 <p align="center"><em>⚡ Experimente a transferência P2P em tempo real</em></p>
 
 <p align="center">
   <a href="https://2p-send.vercel.app/" target="_blank">
-    <img src="https://img.shields.io/badge/🔗_Acessar_2P--Send_Online-2563eb?style=for-the-badge&logo=minutemail&logoColor=white" alt="Acesse 2P-Send" />
+    <img src="https://img.shields.io/badge/🔗_Acessar_Envio2P_Online-2563eb?style=for-the-badge&logo=minutemail&logoColor=white" alt="Acesse Envio2P" />
   </a>
 </p>
 

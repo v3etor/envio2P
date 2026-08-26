@@ -1,6 +1,7 @@
 ---
 import { LogoLink } from "../../components/react/LogoLink";
 import { ReceiverCard } from "../../components/react/ReceiverCard";
+import { ThemeToggle } from "../../components/react/ThemeToggle";
 // A importação que estava faltando para carregar o Tailwind v4 nesta página:
 import "../../styles/global.css";
 ---
@@ -8,6 +9,14 @@ import "../../styles/global.css";
 <html lang="pt-br">
   <head>
     <meta charset="utf-8" />
+    <script is:inline>
+      (function () {
+        var stored = localStorage.getItem('envio2p-theme');
+        var prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+        var dark = stored ? stored === 'dark' : prefersDark;
+        if (dark) document.documentElement.classList.add('dark');
+      })();
+    </script>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="alternate icon" href="/favicon.ico" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -15,25 +24,28 @@ import "../../styles/global.css";
   </head>
 
   <body
-    class="bg-zinc-950 text-zinc-200 h-screen overflow-y-auto flex flex-col justify-between antialiased"
+    class="bg-app text-body h-screen overflow-y-auto flex flex-col justify-between antialiased transition-colors"
   >
     <header
       class="w-full max-w-6xl mx-auto px-6 py-4 flex justify-between items-center shrink-0"
     >
       <LogoLink client:load />
-      <div class="hidden sm:flex items-center gap-2 text-xs text-zinc-500">
-        <span class="w-2 h-2 rounded-full bg-blue-500 animate-pulse"></span>
-        Conectando via link direto
+      <div class="flex items-center gap-3">
+        <div class="hidden sm:flex items-center gap-2 text-xs text-muted">
+          <span class="w-2 h-2 rounded-full bg-blue-500 animate-pulse"></span>
+          Conectando via link direto
+        </div>
+        <ThemeToggle client:load />
       </div>
     </header>
 
     <main class="flex-1 flex flex-col items-center justify-center px-4 min-h-0">
       <div class="w-full max-w-md space-y-4 text-center">
         <div class="space-y-1">
-          <h1 class="text-xl font-bold tracking-tight text-zinc-100">
+          <h1 class="text-xl font-bold tracking-tight text-heading">
             Você recebeu uma transferência!
           </h1>
-          <p class="text-xs text-zinc-400 max-w-xs mx-auto">
+          <p class="text-xs text-body max-w-xs mx-auto">
             Mantenha esta aba aberta enquanto o download estiver em andamento.
           </p>
         </div>
@@ -47,7 +59,7 @@ import "../../styles/global.css";
     </main>
 
     <footer
-      class="w-full max-w-6xl mx-auto px-6 py-4 text-center text-[10px] text-zinc-600 tracking-wide shrink-0"
+      class="w-full max-w-6xl mx-auto px-6 py-4 text-center text-[10px] text-muted tracking-wide shrink-0"
     >
       <p>© 2026 Envio2p • Transferência direta criptografada ponta a ponta.</p>
     </footer>
