@@ -27,8 +27,6 @@ Envie arquivos direto do seu navegador para o de outra pessoa — sem passar por
 
 ## 🎬 Veja em ação
 
-*(Espaço reservado — grave um GIF de alguém arrastando um arquivo, gerando o link/QR/código, e o outro lado recebendo e confirmando o download.)*
-
 <p align="center">
   <img src="./docs/demo.gif" alt="Demonstração do Envio2p em uso" width="80%" />
 </p>
@@ -46,17 +44,25 @@ A ideia nasceu de uma irritação simples: por que preciso subir um arquivo pra 
 
 ## 📸 Capturas de tela
 
-| Tela de envio | Fila |
-|---|---|
-| ![Tela de envio](./docs/screenshots/sender-idle.png) | ![Fila](./docs/screenshots/sender-queue.png) |
+<p align="center">
+  <img src="./docs/screenshots/sender-idle.png" alt="Tela de envio" width="80%" />
+</p>
 
-| Link/QR/código |
-|---|
-![Compartilhamento](./docs/screenshots/sender-queue-waiting.png) |
+<p align="center">
+  <img src="./docs/screenshots/sender-queue.png" alt="Fila de arquivos" width="80%" />
+</p>
 
-| Tela de quem recebe | Confirmação de download |
-|---|---|
-| ![Aguardando arquivo](./docs/screenshots/receiver-waiting.png) | ![Confirmar download](./docs/screenshots/receiver-confirm.png) |
+<p align="center">
+  <img src="./docs/screenshots/sender-queue-waiting.png" alt="Compartilhamento por link, QR code e código" width="80%" />
+</p>
+
+<p align="center">
+  <img src="./docs/screenshots/receiver-waiting.png" alt="Tela de quem recebe" width="80%" />
+</p>
+
+<p align="center">
+  <img src="./docs/screenshots/receiver-confirm.png" alt="Confirmação de download" width="80%" />
+</p>
 
 ## 🛠️ Tecnologias usadas
 
@@ -97,7 +103,7 @@ Você também vai precisar do servidor de sinalização rodando (veja o reposit�
 
 ## ☁️ Deploy
 
-Publica normalmente na Vercel (ou qualquer hospedagem de sites estáticos). O servidor de sinalização precisa de um processo Node contínuo — detalhes no README dele.
+Publica normalmente na Vercel (ou qualquer hospedagem de sites estáticos). O servidor de sinalização precisa de um processo Node contínuo
 
 ## 🧠 Arquitetura
 
@@ -113,8 +119,8 @@ Este repositório cuida dos dois navegadores (remetente e destinatário) e de to
 - [x] Três formas de acesso à sala: link, QR code e código
 - [x] Limite de 2GB por sala
 - [x] Confirmação antes de salvar o arquivo recebido
+- [x] Tema claro
 - [ ] Histórico local de transferências (sem servidor, só no navegador)
-- [ ] Tema claro
 - [ ] Suporte a arrastar pastas inteiras
 - [ ] Testes automatizados dos hooks principais
 

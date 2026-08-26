@@ -13,16 +13,18 @@ import "../../src/styles/global.css";
          segundo ao carregar a página. -->
     <script is:inline>
       (function () {
-        var stored = localStorage.getItem('envio2p-theme');
-        var prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-        var dark = stored ? stored === 'dark' : prefersDark;
-        if (dark) document.documentElement.classList.add('dark');
+        var stored = localStorage.getItem("envio2p-theme");
+        var prefersDark = window.matchMedia(
+          "(prefers-color-scheme: dark)"
+        ).matches;
+        var dark = stored ? stored === "dark" : prefersDark;
+        if (dark) document.documentElement.classList.add("dark");
       })();
     </script>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="alternate icon" href="/favicon.ico" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Envio2p • Transferência Direta de Arquivos P2P</title>
+    <title>Envio2p •</title>
   </head>
 
   <body
@@ -34,7 +36,8 @@ import "../../src/styles/global.css";
       <LogoLink client:load />
       <div class="flex items-center gap-3">
         <div class="hidden sm:flex items-center gap-2 text-xs text-muted">
-          <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+          <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"
+          ></span>
           Sinalização ativa
         </div>
         <ThemeToggle client:load />
@@ -44,9 +47,7 @@ import "../../src/styles/global.css";
     <main class="flex-1 flex flex-col items-center justify-center px-4 min-h-0">
       <div class="w-full max-w-md space-y-4 text-center">
         <div class="space-y-1">
-          <h1
-            class="text-xl sm:text-2xl font-bold tracking-tight text-heading"
-          >
+          <h1 class="text-xl sm:text-2xl font-bold tracking-tight text-heading">
             Envie arquivos sem intermediários.
           </h1>
           <p class="text-xs sm:text-sm text-body max-w-xs mx-auto">
